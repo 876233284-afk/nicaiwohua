@@ -208,7 +208,7 @@ function handleVoluntaryLeave(socket) {
 // ========== 游戏逻辑 ==========
 function startGame(roomId) {
   const room = rooms.get(roomId);
-  if (!room) return;
+  if (!room || room.gameStarting) return;
 
   const onlinePlayers = getOnlinePlayers(room);
   if (onlinePlayers.length < 2) {
@@ -216,6 +216,7 @@ function startGame(roomId) {
     return;
   }
 
+  room.gameStarting = true;
   room.status = 'playing';
   room.currentRound = 1;
   room.totalRounds = onlinePlayers.length * 2;
@@ -240,7 +241,7 @@ function startGame(roomId) {
 
 function startRound(roomId) {
   const room = rooms.get(roomId);
-  if (!room || room.status !== 'playing') return;
+  if (!room || room.status !== 'playing' || room.roundInProgress) return;
 
   const onlinePlayers = getOnlinePlayers(room);
   if (onlinePlayers.length === 0) {
@@ -251,6 +252,8 @@ function startRound(roomId) {
     endGame(roomId, true);
     return;
   }
+
+  room.roundInProgress = true;
 
   // 找到当前画家
   let drawer = null;
@@ -264,6 +267,7 @@ function startRound(roomId) {
   }
 
   if (!drawer || !drawer.isOnline) {
+    room.roundInProgress = false;
     endGame(roomId, true);
     return;
   }
@@ -324,6 +328,7 @@ function endRound(roomId, timeout) {
   if (!room || room.status !== 'playing') return;
 
   clearInterval(room.drawTimer);
+  room.roundInProgress = false;
 
   const onlinePlayers = getOnlinePlayers(room);
   const drawerIdx = room.currentDrawerIndex % onlinePlayers.length;
@@ -354,17 +359,22 @@ function endRound(roomId, timeout) {
 
 function nextRound(roomId) {
   const room = rooms.get(roomId);
-  if (!room || room.status !== 'playing') return;
+  if (!room || room.status !== 'playing' || room.nextRoundPending) return;
 
+  room.nextRoundPending = true;
   room.currentRound++;
   room.currentDrawerIndex++;
 
   if (room.currentRound > room.totalRounds) {
+    room.nextRoundPending = false;
     endGame(roomId);
     return;
   }
 
-  setTimeout(() => startRound(roomId), 2500);
+  setTimeout(() => {
+    room.nextRoundPending = false;
+    startRound(roomId);
+  }, 2500);
 }
 
 function endGame(roomId, earlyEnd = false) {
@@ -373,6 +383,9 @@ function endGame(roomId, earlyEnd = false) {
 
   clearInterval(room.drawTimer);
   room.status = earlyEnd ? 'waiting' : 'finished';
+  room.roundInProgress = false;
+  room.nextRoundPending = false;
+  room.gameStarting = false;
 
   const sortedScores = room.players
     .map(p => ({ name: p.nickname, avatar: p.avatar, score: p.score || 0 }))
@@ -683,6 +696,9 @@ io.on('connection', (socket) => {
     for (const [roomId, room] of rooms) {
       if (room.hostId === socket.id) {
         room.status = 'waiting';
+        room.roundInProgress = false;
+        room.nextRoundPending = false;
+        room.gameStarting = false;
         room.players.forEach(p => { p.score = 0; });
         broadcastRoomUpdate(roomId);
         broadcastRoomList();
