@@ -456,28 +456,24 @@ socket.on('game-started',({totalRounds,playerCount})=>{
   },5000);
 });
 
-socket.on('become-drawer',({word,round,totalRounds})=>{
-  myRole='drawer';setupCanvas(true);initToolbar();
-  $('drawerWordBox').classList.remove('hidden');$('guesserHintBox').classList.add('hidden');
-  $('drawerToolbar').classList.remove('hidden');$('guessArea').classList.add('hidden');
-  $('drawerWord').textContent=word;
-  $('gameRoleBar').textContent='✏️ 你是画家！请画出这个词';
+socket.on('round-role',({drawerId,word,round,totalRounds,drawerName,drawerAvatar})=>{
+  if(socket.id===drawerId){
+    myRole='drawer';setupCanvas(true);initToolbar();
+    $('drawerWordBox').classList.remove('hidden');$('guesserHintBox').classList.add('hidden');
+    $('drawerToolbar').classList.remove('hidden');$('guessArea').classList.add('hidden');
+    $('drawerWord').textContent=word;
+    $('gameRoleBar').textContent='✏️ 你是画家！请画出这个词';
+  }else{
+    myRole='guesser';setupCanvas(false);
+    $('drawerWordBox').classList.add('hidden');$('guesserHintBox').classList.remove('hidden');
+    $('drawerToolbar').classList.add('hidden');$('guessArea').classList.remove('hidden');
+    $('guesserHintText').textContent=`${drawerAvatar} ${drawerName} 正在作画，请仔细观察并猜词！`;
+    $('gameRoleBar').textContent=`🔍 你是猜家！看${drawerName}的画猜词`;
+    $('guessInput').value='';
+  }
   clearCanvasInternal();$('gameTimer').textContent='60';$('gameTimer').classList.remove('warning');
-});
-
-socket.on('become-guesser',({drawerName,drawerAvatar,round,totalRounds})=>{
-  myRole='guesser';setupCanvas(false);
-  $('drawerWordBox').classList.add('hidden');$('guesserHintBox').classList.remove('hidden');
-  $('drawerToolbar').classList.add('hidden');$('guessArea').classList.remove('hidden');
-  $('guesserHintText').textContent=`${drawerAvatar} ${drawerName} 正在作画，请仔细观察并猜词！`;
-  $('gameRoleBar').textContent=`🔍 你是猜家！看${drawerName}的画猜词`;
-  $('guessInput').value='';clearCanvasInternal();$('gameTimer').textContent='60';$('gameTimer').classList.remove('warning');
-});
-
-socket.on('round-started',({round,totalRounds,drawer})=>{
   $('gameRoundPill').textContent='第'+round+'/'+totalRounds+'回合';
-  $('gameRoleBar').textContent=`🎨 第${round}回合 · 画家：${drawer.avatar} ${drawer.name}`;
-  addChatMessage({from:'系统',text:`第${round}回合开始！画家是 ${drawer.avatar} ${drawer.name}`,type:'system'});
+  addChatMessage({from:'系统',text:`第${round}回合开始！画家是 ${drawerAvatar} ${drawerName}`,type:'system'});
 });
 
 socket.on('draw-tick',({time})=>{updateTimer(time);});

@@ -278,30 +278,17 @@ function startRound(roomId) {
     p.hasGuessedThisRound = false;
   }
 
-  // 通知画家
-  io.to(drawer.id).emit('become-drawer', {
+  // 广播回合角色分配（所有玩家收到后自行判断角色）
+  io.to(roomId).emit('round-role', {
+    drawerId: drawer.id,
     word,
     round: room.currentRound,
-    totalRounds: room.totalRounds
-  });
-
-  // 通知猜家
-  for (const p of onlinePlayers) {
-    if (p.id !== drawer.id) {
-      io.to(p.id).emit('become-guesser', {
-        drawerName: drawer.nickname,
-        drawerAvatar: drawer.avatar,
-        round: room.currentRound,
-        totalRounds: room.totalRounds
-      });
-    }
-  }
-
-  io.to(roomId).emit('round-started', {
-    round: room.currentRound,
     totalRounds: room.totalRounds,
-    drawer: { name: drawer.nickname, avatar: drawer.avatar }
+    drawerName: drawer.nickname,
+    drawerAvatar: drawer.avatar
   });
+
+  console.log(`Room ${roomId} round ${room.currentRound}, drawer: ${drawer.nickname}(${drawer.id}), word: ${word}, onlinePlayers: ${onlinePlayers.length}`);
 
   // 作画倒计时
   let drawTime = 60;
