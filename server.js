@@ -34,7 +34,12 @@ function generateRoomId() {
 }
 
 function getWord(category) {
-  const pool = WORDS[category] || WORDS['all'];
+  let pool;
+  if (category === 'all') {
+    pool = [...WORDS.animal, ...WORDS.food, ...WORDS.daily, ...WORDS.idiom, ...WORDS.game];
+  } else {
+    pool = WORDS[category];
+  }
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
