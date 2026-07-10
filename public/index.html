@@ -185,7 +185,10 @@ canvas { display:block; touch-action:none; width:100%; }
 <div class="page" id="page-lobby">
   <div class="lobby-header">
     <div class="user-badge" id="lobbyUserBadge"><span class="av" id="lobbyUserAv">🐱</span><span id="lobbyUserName">玩家</span></div>
-    <button class="btn btn-sm btn-secondary" onclick="doLogout()">退出</button>
+    <div style="display:flex;gap:6px;">
+      <button class="btn btn-sm btn-info" onclick="showFriendModal()">👥 好友</button>
+      <button class="btn btn-sm btn-secondary" onclick="doLogout()">退出</button>
+    </div>
   </div>
   <div class="room-list" id="roomList">
     <div class="empty-state">暂无房间，创建一个吧~</div>
@@ -229,6 +232,26 @@ canvas { display:block; touch-action:none; width:100%; }
   </div>
 </div>
 
+<!-- 好友弹窗 -->
+<div class="modal-overlay" id="friendModal">
+  <div class="modal-box">
+    <h3 style="margin-bottom:12px;text-align:center;color:#e91e63;" id="friendModalTitle">👥 好友</h3>
+    <div class="input-wrap" style="display:flex;gap:6px;">
+      <input type="text" id="addFriendInput" placeholder="输入用户名添加好友" style="flex:1;">
+      <button class="btn btn-sm btn-primary" onclick="addFriend()">添加</button>
+    </div>
+    <div style="margin-top:10px;">
+      <h4 style="font-size:13px;color:#666;margin-bottom:6px;">我的好友</h4>
+      <div id="friendList" style="max-height:160px;overflow-y:auto;"></div>
+    </div>
+    <div style="margin-top:10px;">
+      <h4 style="font-size:13px;color:#666;margin-bottom:6px;">🌐 在线玩家</h4>
+      <div id="onlineUserList" style="max-height:120px;overflow-y:auto;"></div>
+    </div>
+    <button class="btn btn-secondary" onclick="hideFriendModal()" style="margin-top:12px;width:100%;">关闭</button>
+  </div>
+</div>
+
 <!-- ===== 房间 ===== -->
 <div class="page" id="page-room">
   <div class="room-header">
@@ -245,6 +268,7 @@ canvas { display:block; touch-action:none; width:100%; }
     <button class="btn btn-secondary" onclick="leaveRoom()" style="flex:1;">离开</button>
     <button class="btn btn-success hidden" id="btnStartGame" onclick="startGame()" style="flex:1;">开始游戏</button>
     <button class="btn btn-info hidden" id="btnJoinGame" onclick="showJoinModal()" style="flex:1;">加入房间</button>
+    <button class="btn btn-warning hidden" id="btnInvite" onclick="showFriendModal()" style="flex:1;">📩 邀请</button>
   </div>
 </div>
 
@@ -373,16 +397,22 @@ function hideCreateModal(){$('createModal').classList.remove('show');}
 function showJoinModal(){$('joinModal').classList.add('show');}
 function hideJoinModal(){$('joinModal').classList.remove('show');}
 let pendingJoinId='', pendingJoinHasPass=false;
-function showJoinRoomModal(id,hasPass){pendingJoinId=id;pendingJoinHasPass=hasPass;$('joinRoomIdInput').value=id;if(!hasPass)$('joinRoomPassInput').value='';$('joinModal').classList.add('show');}
+function showJoinRoomModal(id,hasPass){
+  if(!hasPass){
+    socket.emit('join-room',{roomId:id,password:''});
+    return;
+  }
+  pendingJoinId=id;pendingJoinHasPass=hasPass;$('joinRoomIdInput').value=id;$('joinRoomPassInput').value='';$('joinModal').classList.add('show');
+}
 
 function doCreateRoom(){const n=$('createName').value.trim(),p=$('createPass').value,m=$('createMode').value;socket.emit('create-room',{name:n,password:p,mode:m});hideCreateModal();}
 function doJoinRoom(){const id=$('joinRoomIdInput').value.trim(),p=$('joinRoomPassInput').value;socket.emit('join-room',{roomId:id,password:p});hideJoinModal();}
 
 socket.on('room-created',({roomId,room})=>{enterRoom(roomId,room);});
 socket.on('joined-room',({roomId,room})=>{enterRoom(roomId,room);});
-socket.on('left-room',()=>{currentRoom=null;showPage('page-lobby');socket.emit('get-rooms');});
+socket.on('left-room',()=>{currentRoom=null;showPage('page-lobby');$('btnInvite').classList.add('hidden');socket.emit('get-rooms');});
 
-function enterRoom(roomId,room){currentRoom={id:roomId,...room};showPage('page-room');$('roomCodeDisplay').textContent=roomId;$('roomModeDisplay').textContent='模式：'+(MODES[room.mode]||room.mode);renderRoomPlayers(room.players);$('roomChat').innerHTML='';$('btnStartGame').classList.toggle('hidden',!isHost());$('btnJoinGame').classList.add('hidden');}
+function enterRoom(roomId,room){currentRoom={id:roomId,...room};showPage('page-room');$('roomCodeDisplay').textContent=roomId;$('roomModeDisplay').textContent='模式：'+(MODES[room.mode]||room.mode);renderRoomPlayers(room.players);$('roomChat').innerHTML='';$('btnStartGame').classList.toggle('hidden',!isHost());$('btnJoinGame').classList.add('hidden');$('btnInvite').classList.remove('hidden');}
 
 function isHost(){return currentRoom&&currentRoom.hostId===socket.id;}
 
@@ -392,7 +422,7 @@ function renderRoomPlayers(players){const list=$('roomPlayerList');list.innerHTM
   list.appendChild(div);
 });}
 
-socket.on('room-update',({room})=>{if(!currentRoom||currentRoom.id!==room.id)return;currentRoom=room;renderRoomPlayers(room.players);$('btnStartGame').classList.toggle('hidden',!isHost()||room.status!=='waiting');});
+socket.on('room-update',({room})=>{if(!currentRoom||currentRoom.id!==room.id)return;currentRoom=room;renderRoomPlayers(room.players);$('btnStartGame').classList.toggle('hidden',!isHost()||room.status!=='waiting');$('btnInvite').classList.toggle('hidden',false);});
 
 function leaveRoom(){socket.emit('leave-room');}
 function startGame(){socket.emit('start-game');}
@@ -411,7 +441,20 @@ socket.on('chat-message',(data)=>{addChatMessage(data);});
 socket.on('error-msg',(msg)=>{toast(msg);});
 
 // ===== 游戏 =====
-socket.on('game-started',({totalRounds,playerCount})=>{showPage('page-game');$('gameChat').innerHTML='';$('gameScorePill').textContent='0 : 0';$('gameRoundPill').textContent='第1/'+totalRounds+'回合';$('gameTimer').textContent='60';$('gameTimer').classList.remove('warning');});
+socket.on('game-started',({totalRounds,playerCount})=>{
+  showPage('page-game');
+  $('gameChat').innerHTML='';
+  $('gameScorePill').textContent='0 : 0';
+  $('gameRoundPill').textContent='第1/'+totalRounds+'回合';
+  $('gameTimer').textContent='60';
+  $('gameTimer').classList.remove('warning');
+  myRole='';
+  setTimeout(()=>{
+    if(myRole===''&&$('page-game').classList.contains('active')){
+      toast('游戏加载超时，请刷新页面重试');
+    }
+  },5000);
+});
 
 socket.on('become-drawer',({word,round,totalRounds})=>{
   myRole='drawer';setupCanvas(true);initToolbar();
@@ -491,6 +534,82 @@ function showLeaderboard(){showPage('page-over');}
 function restartGame(){socket.emit('restart-game');}
 function backToRoom(){showPage('page-room');}
 function goHome(){socket.emit('leave-room');currentRoom=null;showPage('page-lobby');socket.emit('get-rooms');}
+
+// ===== 好友系统 =====
+function showFriendModal(){
+  $('friendModal').classList.add('show');
+  $('friendModalTitle').textContent=currentRoom?'📩 邀请玩家':'👥 好友';
+  socket.emit('get-friends');
+  socket.emit('get-online-users');
+}
+
+function hideFriendModal(){
+  $('friendModal').classList.remove('show');
+}
+
+function addFriend(){
+  const username=$('addFriendInput').value.trim();
+  if(!username){toast('请输入用户名');return;}
+  socket.emit('add-friend',{friendUsername:username});
+  $('addFriendInput').value='';
+}
+
+function inviteFriend(username){
+  if(!currentRoom)return;
+  socket.emit('invite-friend',{friendUsername:username,roomId:currentRoom.id});
+  toast('已发送邀请');
+}
+
+socket.on('friend-list',({friends})=>{
+  const list=$('friendList');
+  if(!friends.length){list.innerHTML='<div class="empty-state" style="padding:10px;font-size:13px;">暂无好友</div>';return;}
+  list.innerHTML='';
+  friends.forEach(f=>{
+    const div=document.createElement('div');
+    div.style.cssText='display:flex;align-items:center;gap:8px;padding:8px;background:#f5f5f5;border-radius:10px;margin-bottom:6px;';
+    const statusDot=f.isOnline?'🟢':'⚪';
+    div.innerHTML=`<span style="font-size:20px;">${f.avatar}</span><span style="flex:1;font-size:14px;font-weight:600;">${f.nickname}</span><span style="font-size:12px;">${statusDot}</span>`;
+    if(currentRoom){
+      const btn=document.createElement('button');
+      btn.className='btn btn-sm btn-primary';
+      btn.textContent='邀请';
+      btn.onclick=()=>{inviteFriend(f.username);};
+      div.appendChild(btn);
+    }
+    list.appendChild(div);
+  });
+});
+
+socket.on('online-users',({users})=>{
+  const list=$('onlineUserList');
+  if(!users.length){list.innerHTML='<div class="empty-state" style="padding:10px;font-size:13px;">暂无其他在线玩家</div>';return;}
+  list.innerHTML='';
+  users.forEach(u=>{
+    const div=document.createElement('div');
+    div.style.cssText='display:flex;align-items:center;gap:8px;padding:8px;background:#f5f5f5;border-radius:10px;margin-bottom:6px;';
+    div.innerHTML=`<span style="font-size:20px;">${u.avatar}</span><span style="flex:1;font-size:14px;font-weight:600;">${u.nickname}</span>`;
+    if(currentRoom){
+      const btn=document.createElement('button');
+      btn.className='btn btn-sm btn-primary';
+      btn.textContent='邀请';
+      btn.onclick=()=>{inviteFriend(u.username);};
+      div.appendChild(btn);
+    }
+    list.appendChild(div);
+  });
+});
+
+socket.on('invited',({from,fromAvatar,roomId,roomName})=>{
+  if(currentRoom){toast(`${fromAvatar} ${from} 邀请你加入「${roomName}」，但你已在房间中`);return;}
+  if(confirm(`${fromAvatar} ${from} 邀请你加入房间「${roomName}」，是否加入？`)){
+    socket.emit('join-room',{roomId,password:''});
+  }
+});
+
+socket.on('friend-added',({friendUsername})=>{
+  toast(`已添加好友 ${friendUsername}`);
+  socket.emit('get-friends');
+});
 
 function submitGuess(){const inp=$('guessInput');const t=inp.value.trim();if(!t){toast('请输入答案');return;}socket.emit('submit-guess',{text:t});inp.value='';inp.disabled=true;setTimeout(()=>inp.disabled=false,800);}
 

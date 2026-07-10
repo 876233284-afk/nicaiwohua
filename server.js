@@ -26,6 +26,7 @@ const users = new Map();         // username -> { password, nickname, avatar }
 const rooms = new Map();         // roomId -> room
 const socketUser = new Map();    // socketId -> username
 const userSocket = new Map();    // username -> socketId
+const friends = new Map();       // username -> Set(friendUsernames)
 
 // ========== 工具函数 ==========
 function generateRoomId() {
@@ -119,72 +120,84 @@ function transferHost(room) {
   return false;
 }
 
-function handlePlayerLeave(socket) {
-  const username = socketUser.get(socket.id);
-  if (!username) return;
+function processPlayerLeave(socket, roomId, room, playerIdx, reason) {
+  const player = room.players[playerIdx];
+  if (reason === 'disconnect') {
+    player.isOnline = false;
+  } else {
+    room.players.splice(playerIdx, 1);
+  }
 
+  io.to(roomId).emit('chat-message', {
+    from: '系统',
+    text: `${player.nickname} 离开了房间`,
+    type: 'system'
+  });
+
+  const onlineCount = getOnlinePlayers(room).length;
+
+  if (onlineCount === 0) {
+    cleanupRoom(roomId);
+    return true;
+  } else {
+    if (room.hostId === socket.id) {
+      transferHost(room);
+    }
+
+    if (room.status === 'playing') {
+      const onlinePlayers = getOnlinePlayers(room);
+      if (onlinePlayers.length <= 1) {
+        io.to(roomId).emit('chat-message', {
+          from: '系统',
+          text: '在线玩家不足，游戏结束',
+          type: 'system'
+        });
+        endGame(roomId, true);
+        cleanupRoom(roomId);
+        return true;
+      } else {
+        const drawerIdx = room.currentDrawerIndex % onlinePlayers.length;
+        const drawer = onlinePlayers[drawerIdx];
+        if (drawer && drawer.id === socket.id) {
+          io.to(roomId).emit('chat-message', {
+            from: '系统',
+            text: `画家 ${player.nickname} ${reason === 'disconnect' ? '掉线了' : '离开了'}，跳过本轮`,
+            type: 'system'
+          });
+          clearInterval(room.drawTimer);
+          setTimeout(() => nextRound(roomId), 1500);
+        }
+      }
+    }
+
+    broadcastRoomUpdate(roomId);
+  }
+
+  socket.leave(roomId);
+  return false;
+}
+
+function handlePlayerDisconnect(socket) {
+  const username = socketUser.get(socket.id);
   for (const [roomId, room] of rooms) {
     const playerIdx = room.players.findIndex(p => p.id === socket.id);
     if (playerIdx === -1) continue;
-
-    const player = room.players[playerIdx];
-    player.isOnline = false;
-
-    io.to(roomId).emit('chat-message', {
-      from: '系统',
-      text: `${player.nickname} 离开了房间`,
-      type: 'system'
-    });
-
-    const onlineCount = getOnlinePlayers(room).length;
-
-    // 只有0人在线时才解散
-    if (onlineCount === 0) {
-      cleanupRoom(roomId);
-    } else {
-      // 房主掉线则转移房主
-      if (room.hostId === socket.id) {
-        transferHost(room);
-      }
-
-      // 游戏中处理掉线
-      if (room.status === 'playing') {
-        const onlinePlayers = getOnlinePlayers(room);
-        // 如果只剩1人，结束游戏
-        if (onlinePlayers.length <= 1) {
-          io.to(roomId).emit('chat-message', {
-            from: '系统',
-            text: '在线玩家不足，游戏结束',
-            type: 'system'
-          });
-          endGame(roomId, true);
-          cleanupRoom(roomId);
-          return;
-        } else {
-          // 如果掉线的是画家，跳过本轮
-          const drawerIdx = room.currentDrawerIndex % onlinePlayers.length;
-          const drawer = onlinePlayers[drawerIdx];
-          if (drawer && drawer.id === socket.id) {
-            io.to(roomId).emit('chat-message', {
-              from: '系统',
-              text: `画家 ${player.nickname} 掉线了，跳过本轮`,
-              type: 'system'
-            });
-            clearInterval(room.drawTimer);
-            setTimeout(() => nextRound(roomId), 1500);
-          }
-        }
-      }
-
-      broadcastRoomUpdate(roomId);
-    }
-
-    socket.leave(roomId);
+    processPlayerLeave(socket, roomId, room, playerIdx, 'disconnect');
     break;
   }
+  if (username) {
+    socketUser.delete(socket.id);
+    userSocket.delete(username);
+  }
+}
 
-  socketUser.delete(socket.id);
-  if (username) userSocket.delete(username);
+function handleVoluntaryLeave(socket) {
+  for (const [roomId, room] of rooms) {
+    const playerIdx = room.players.findIndex(p => p.id === socket.id);
+    if (playerIdx === -1) continue;
+    processPlayerLeave(socket, roomId, room, playerIdx, 'leave');
+    break;
+  }
 }
 
 // ========== 游戏逻辑 ==========
@@ -216,7 +229,8 @@ function startGame(roomId) {
   });
 
   broadcastRoomUpdate(roomId);
-  setTimeout(() => startRound(roomId), 1200);
+  broadcastRoomList();
+  startRound(roomId);
 }
 
 function startRound(roomId) {
@@ -478,7 +492,7 @@ io.on('connection', (socket) => {
       const oldSocket = io.sockets.sockets.get(oldSocketId);
       if (oldSocket) {
         oldSocket.emit('kicked', { message: '你的账号在别处登录' });
-        handlePlayerLeave(oldSocket);
+        handlePlayerDisconnect(oldSocket);
         oldSocket.disconnect(true);
       }
     }
@@ -589,7 +603,7 @@ io.on('connection', (socket) => {
 
   // 离开房间
   socket.on('leave-room', () => {
-    handlePlayerLeave(socket);
+    handleVoluntaryLeave(socket);
     socket.emit('left-room');
   });
 
@@ -687,10 +701,75 @@ io.on('connection', (socket) => {
     socket.emit('error-msg', '只有房主才能重新开始');
   });
 
+  // ========== 好友系统 ==========
+  socket.on('add-friend', ({ friendUsername }) => {
+    const username = socketUser.get(socket.id);
+    if (!username) {
+      socket.emit('error-msg', '请先登录');
+      return;
+    }
+    if (!friendUsername || friendUsername === username) {
+      socket.emit('error-msg', '无效的用户名');
+      return;
+    }
+    if (!users.has(friendUsername)) {
+      socket.emit('error-msg', '该用户不存在');
+      return;
+    }
+    if (!friends.has(username)) friends.set(username, new Set());
+    friends.get(username).add(friendUsername);
+    socket.emit('friend-added', { friendUsername });
+  });
+
+  socket.on('get-friends', () => {
+    const username = socketUser.get(socket.id);
+    if (!username) return;
+    const myFriends = friends.get(username) || new Set();
+    const list = [];
+    for (const fname of myFriends) {
+      const fu = users.get(fname);
+      if (fu) {
+        const isOnline = !!userSocket.get(fname);
+        list.push({ username: fname, nickname: fu.nickname, avatar: fu.avatar, isOnline });
+      }
+    }
+    socket.emit('friend-list', { friends: list });
+  });
+
+  socket.on('get-online-users', () => {
+    const username = socketUser.get(socket.id);
+    if (!username) return;
+    const list = [];
+    for (const [uname, uid] of userSocket) {
+      if (uname !== username) {
+        const u = users.get(uname);
+        if (u) list.push({ username: uname, nickname: u.nickname, avatar: u.avatar });
+      }
+    }
+    socket.emit('online-users', { users: list });
+  });
+
+  socket.on('invite-friend', ({ friendUsername, roomId }) => {
+    const username = socketUser.get(socket.id);
+    if (!username) return;
+    const room = rooms.get(roomId);
+    if (!room) return;
+    const friendSocketId = userSocket.get(friendUsername);
+    if (friendSocketId) {
+      const user = users.get(username);
+      io.to(friendSocketId).emit('invited', {
+        from: user.nickname,
+        fromAvatar: user.avatar,
+        roomId,
+        roomName: room.name
+      });
+    }
+  });
+
   // 断开连接
   socket.on('disconnect', () => {
     console.log('Client disconnected:', socket.id);
-    handlePlayerLeave(socket);
+    handlePlayerDisconnect(socket);
   });
 });
 
