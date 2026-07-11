@@ -364,11 +364,12 @@ function switchTab(t){$('tab-login').classList.toggle('active',t==='login');$('t
 
 function doLogin(){const u=$('loginUser').value.trim(),p=$('loginPass').value;if(!u||!p){toast('请填写完整');return;}socket.emit('login',{username:u,password:p});}
 function doRegister(){const u=$('regUser').value.trim(),p=$('regPass').value,n=$('regNick').value.trim();if(!u||!p||!n){toast('请填写完整');return;}socket.emit('register',{username:u,password:p,nickname:n,avatar:getSelectedAvatar()});}
-function doLogout(){currentUser=null;showPage('page-auth');location.reload();}
+function doLogout(){currentUser=null;localStorage.removeItem('drawguess_auth');showPage('page-auth');location.reload();}
 
 socket.on('auth-result',({success,user,message})=>{
   if(!success){toast(message);return;}
   currentUser=user;
+  localStorage.setItem('drawguess_auth',JSON.stringify({username:user.username,password:$('loginPass').value||$('regPass').value}));
   $('lobbyUserAv').textContent=user.avatar;
   $('lobbyUserName').textContent=user.nickname;
   showPage('page-lobby');
@@ -376,6 +377,25 @@ socket.on('auth-result',({success,user,message})=>{
   // 大厅定时刷新房间列表
   setInterval(()=>{if($('page-lobby').classList.contains('active'))socket.emit('get-rooms');},3000);
 });
+
+// 页面加载时自动登录
+(function autoLogin(){
+  const saved=localStorage.getItem('drawguess_auth');
+  if(saved){
+    try{const a=JSON.parse(saved);if(a.username&&a.password){socket.emit('login',{username:a.username,password:a.password});}}catch(e){}
+  }
+})();
+
+// Socket重连后自动登录
+socket.on('connect',()=>{
+  if(currentUser){
+    const saved=localStorage.getItem('drawguess_auth');
+    if(saved){
+      try{const a=JSON.parse(saved);if(a.username&&a.password){socket.emit('login',{username:a.username,password:a.password});}}catch(e){}
+    }
+  }
+});
+socket.on('disconnect',()=>{if(currentUser)toast('网络断开，正在尝试重连...');});
 
 socket.on('kicked',({message})=>{toast(message);showPage('page-auth');});
 
@@ -457,6 +477,7 @@ socket.on('game-started',({totalRounds,playerCount})=>{
 });
 
 socket.on('round-role',({drawerId,word,round,totalRounds,drawerName,drawerAvatar})=>{
+  showPage('page-game');
   if(socket.id===drawerId){
     myRole='drawer';setupCanvas(true);initToolbar();
     $('drawerWordBox').classList.remove('hidden');$('guesserHintBox').classList.add('hidden');

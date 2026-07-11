@@ -223,6 +223,8 @@ function startGame(roomId) {
   room.currentDrawerIndex = 0;
   room.usedWords = new Set();
   room.strokes = [];
+  room.roundInProgress = false;
+  room.nextRoundPending = false;
 
   for (const p of room.players) {
     p.score = 0;
@@ -241,14 +243,19 @@ function startGame(roomId) {
 
 function startRound(roomId) {
   const room = rooms.get(roomId);
-  if (!room || room.status !== 'playing' || room.roundInProgress) return;
+  if (!room || room.status !== 'playing' || room.roundInProgress) {
+    console.log(`startRound skipped: room=${!!room}, status=${room?.status}, roundInProgress=${room?.roundInProgress}`);
+    return;
+  }
 
   const onlinePlayers = getOnlinePlayers(room);
+  console.log(`startRound: room=${roomId}, onlinePlayers=${onlinePlayers.length}, players=${room.players.map(p=>p.nickname+':'+(p.isOnline?'on':'off')).join(',')}`);
   if (onlinePlayers.length === 0) {
     cleanupRoom(roomId);
     return;
   }
   if (onlinePlayers.length < 2) {
+    console.log(`startRound: not enough players (${onlinePlayers.length}), ending game`);
     endGame(roomId, true);
     return;
   }
@@ -359,14 +366,19 @@ function endRound(roomId, timeout) {
 
 function nextRound(roomId) {
   const room = rooms.get(roomId);
-  if (!room || room.status !== 'playing' || room.nextRoundPending) return;
+  if (!room || room.status !== 'playing' || room.nextRoundPending) {
+    console.log(`nextRound skipped: room=${!!room}, status=${room?.status}, nextRoundPending=${room?.nextRoundPending}`);
+    return;
+  }
 
   room.nextRoundPending = true;
   room.currentRound++;
   room.currentDrawerIndex++;
+  console.log(`nextRound: room=${roomId}, currentRound=${room.currentRound}/${room.totalRounds}, drawerIdx=${room.currentDrawerIndex}`);
 
   if (room.currentRound > room.totalRounds) {
     room.nextRoundPending = false;
+    console.log(`nextRound: all rounds finished, ending game`);
     endGame(roomId);
     return;
   }
@@ -501,6 +513,53 @@ io.on('connection', (socket) => {
         oldSocket.disconnect(true);
       }
     }
+    // 断线重连：如果用户之前在房间中（掉线状态），自动恢复
+    for (const [roomId, room] of rooms) {
+      const oldPlayer = room.players.find(p => p.username === username && !p.isOnline);
+      if (oldPlayer) {
+        oldPlayer.id = socket.id;
+        oldPlayer.isOnline = true;
+        socket.join(roomId);
+        io.to(roomId).emit('chat-message', {
+          from: '系统',
+          text: `${oldPlayer.nickname} 重新连接了`,
+          type: 'system'
+        });
+        // 如果当前房间在玩游戏，通知用户当前回合信息
+        if (room.status === 'playing') {
+          const onlinePlayers = getOnlinePlayers(room);
+          const drawerIdx = room.currentDrawerIndex % onlinePlayers.length;
+          const drawer = onlinePlayers[drawerIdx];
+          if (drawer) {
+            if (drawer.id === socket.id) {
+              io.to(socket.id).emit('round-role', {
+                drawerId: drawer.id,
+                word: room.currentWord,
+                round: room.currentRound,
+                totalRounds: room.totalRounds,
+                drawerName: drawer.nickname,
+                drawerAvatar: drawer.avatar
+              });
+            } else {
+              io.to(socket.id).emit('round-role', {
+                drawerId: drawer.id,
+                word: room.currentWord,
+                round: room.currentRound,
+                totalRounds: room.totalRounds,
+                drawerName: drawer.nickname,
+                drawerAvatar: drawer.avatar
+              });
+            }
+            // 重发当前画布
+            io.to(socket.id).emit('draw-history', { strokes: room.strokes || [] });
+          }
+        }
+        broadcastRoomUpdate(roomId);
+        broadcastRoomList();
+        break;
+      }
+    }
+
     socketUser.set(socket.id, username);
     userSocket.set(username, socket.id);
     socket.emit('auth-result', { success: true, message: '登录成功', user: { username, nickname: user.nickname, avatar: user.avatar } });
@@ -677,15 +736,13 @@ io.on('connection', (socket) => {
   socket.on('next-round', () => {
     for (const [roomId, room] of rooms) {
       const player = room.players.find(p => p.id === socket.id);
-      if (!player) continue;
+      if (!player || !player.isOnline) {
+        console.log(`next-round rejected: socket=${socket.id}, player=${!!player}, isOnline=${player?.isOnline}`);
+        continue;
+      }
       if (room.status === 'playing') {
-        // 仅房主或当前画家可触发，防误触
-        const online = getOnlinePlayers(room);
-        const drawerIdx = room.currentDrawerIndex % online.length;
-        const drawer = online[drawerIdx];
-        if (room.hostId === socket.id || (drawer && drawer.id === socket.id)) {
-          nextRound(roomId);
-        }
+        console.log(`next-round accepted: ${player.nickname} in room ${roomId}, round=${room.currentRound}/${room.totalRounds}, nextRoundPending=${room.nextRoundPending}`);
+        nextRound(roomId);
       }
       break;
     }
